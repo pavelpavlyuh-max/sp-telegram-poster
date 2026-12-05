@@ -119,9 +119,15 @@ class Bot {
   day(d) { this.dirty.days.add(d); return this.s.days[d] ||= {}; }
   async say(text, kb, replyTo) {
     try {
-      return await tg(this.env, "sendMessage", { chat_id: this.s.admin_chat, text, parse_mode: "HTML",
-        disable_web_page_preview: true, reply_markup: kb, reply_to_message_id: replyTo });
-    } catch (e) { console.log("say", e.message); return null; }
+      const body = { chat_id: this.s.admin_chat, text, parse_mode: "HTML", disable_web_page_preview: true };
+      if (kb) body.reply_markup = kb;
+      if (replyTo) body.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true };
+      return await tg(this.env, "sendMessage", body);
+    } catch (e) {
+      console.log("say", e.message);
+      // запасной вариант — без кнопок и ответа, чтобы сообщение точно дошло
+      try { return await tg(this.env, "sendMessage", { chat_id: this.s.admin_chat, text, parse_mode: "HTML" }); } catch { return null; }
+    }
   }
   async sendPost(chat, x, kb) {
     const text = x.p.text;
@@ -320,7 +326,9 @@ export default {
       const browser = await puppeteer.launch(env.BROWSER);
       try {
         const page = await browser.newPage();
-        await page.setViewport({ width: 375, height: 812, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+        const desktop = url.searchParams.get("mode") === "desktop";
+        await page.setViewport(desktop ? { width: 1280, height: 1000, deviceScaleFactor: 1.5 }
+                                       : { width: 375, height: 812, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
         await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
         await page.setExtraHTTPHeaders({ "Accept-Language": "ru-RU,ru;q=0.9" });
         await page.goto(`https://polymarket.com/ru/event/${slug}`, { waitUntil: "domcontentloaded", timeout: 30000 });

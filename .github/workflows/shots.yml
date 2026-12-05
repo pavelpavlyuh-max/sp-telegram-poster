@@ -1,6 +1,6 @@
 name: shots
 # Скрины рынков Polymarket через облачный браузер Cloudflare (Worker /shot).
-# Запрос: файл queue/<дата>/<N>/shot.txt со slug события → результат queue/<дата>/<N>/shot_raw.png
+# Запрос: файл queue/<дата>/<N>/shot.txt: «<slug> [desktop|mobile]» (по умолчанию desktop) → результат queue/<дата>/<N>/shot_raw.png
 on:
   push:
     paths: ["queue/**/shot.txt"]
@@ -23,12 +23,12 @@ jobs:
         run: |
           K=$(printf '%s' "$TELEGRAM_TOKEN" | sha256sum | cut -c1-32)
           shot() { for i in 1 2 3; do
-              code=$(curl -s -m 100 -o "$2" -w '%{http_code}' "$W/shot?slug=$1&key=$K")
+              code=$(curl -s -m 100 -o "$2" -w '%{http_code}' "$W/shot?slug=$1&mode=${3:-mobile}&key=$K")
               file "$2" | grep -q PNG && { echo "ok $1 -> $2"; return 0; }
               echo "retry $1 (http $code): $(head -c 600 "$2" 2>/dev/null)"; sleep 5; done; echo "FAIL $1"; rm -f "$2"; }
-          if [ -n "${{ github.event.inputs.slug }}" ]; then mkdir -p shots; shot "${{ github.event.inputs.slug }}" shots/test_raw.png; fi
+          if [ -n "${{ github.event.inputs.slug }}" ]; then mkdir -p shots; shot "${{ github.event.inputs.slug }}" shots/test_raw.png desktop; fi
           for f in queue/*/*/shot.txt; do [ -f "$f" ] || continue; d=$(dirname "$f")
-            [ -f "$d/shot_raw.png" ] || shot "$(tr -d ' \n\r' < "$f")" "$d/shot_raw.png"; done
+            read -r slug mode < "$f"; [ -f "$d/shot_raw.png" ] || shot "$slug" "$d/shot_raw.png" "${mode:-desktop}"; done
       - name: save
         run: |
           git config user.name "sp-shots"; git config user.email "sp-shots@users.noreply.github.com"
