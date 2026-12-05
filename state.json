@@ -1,8 +1,19 @@
 {
  "admin_chat": 627139206,
  "offset": 222204135,
- "posts": {},
- "days": {},
+ "posts": {
+  "2026-12-05/3": {
+   "approved_rev": 0,
+   "shown_rev": -1,
+   "edits": []
+  }
+ },
+ "days": {
+  "2026-12-05": {
+   "batch_sent": true,
+   "last_remind": "2026-12-05T15:12:06.118149+03:00"
+  }
+ },
  "msgmap": {},
  "await": null
 }
