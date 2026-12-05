@@ -13,6 +13,8 @@ const WD = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 const MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 const LEGEND = "⏳ ждёт утверждения · ✅ утверждён · ✏️ ждёт правок · 📣 вышел · ⏭ пропущен";
 
+import puppeteer from "@cloudflare/puppeteer";
+
 // ───────── время (фиксированные смещения: МСК +3, Тбилиси +4) ─────────
 const tzp = (d, off) => { const x = new Date(d.getTime() + off * H); return { y: x.getUTCFullYear(), mo: x.getUTCMonth() + 1, d: x.getUTCDate(), h: x.getUTCHours(), mi: x.getUTCMinutes(), wd: x.getUTCDay() }; };
 const mk = (y, mo, d, h, mi, off) => new Date(Date.UTC(y, mo - 1, d, h, mi) - off * H);
@@ -309,6 +311,24 @@ export default {
       try { await session(env, b => b.update(u), "state: tap"); }
       catch (e) { console.log("update error", e.stack || e.message); }
       return new Response("ok");
+    }
+    if (url.pathname === "/shot") {
+      // скрин рынка Polymarket: мобильный размер, тёмная тема, русский язык
+      if (url.searchParams.get("key") !== await secretOf(env)) return new Response("no", { status: 403 });
+      const slug = (url.searchParams.get("slug") || "").replace(/[^a-z0-9-]/gi, "");
+      if (!slug) return new Response("slug?", { status: 400 });
+      const browser = await puppeteer.launch(env.BROWSER);
+      try {
+        const page = await browser.newPage();
+        await page.setViewport({ width: 375, height: 812, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+        await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
+        await page.setExtraHTTPHeaders({ "Accept-Language": "ru-RU,ru;q=0.9" });
+        await page.goto(`https://polymarket.com/ru/event/${slug}`, { waitUntil: "networkidle2", timeout: 45000 });
+        await page.addStyleTag({ content: "[id*=cookie],[class*=cookie],[class*=Cookie],[id*=intercom],iframe{display:none!important}" });
+        await new Promise(r => setTimeout(r, 2500));
+        const png = await page.screenshot({ type: "png" });
+        return new Response(png, { headers: { "Content-Type": "image/png" } });
+      } finally { await browser.close(); }
     }
     if (url.pathname === "/health") {
       try {

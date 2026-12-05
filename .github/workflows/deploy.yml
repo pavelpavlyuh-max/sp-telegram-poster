@@ -22,6 +22,7 @@ jobs:
         with: { node-version: 22 }
       - name: deploy
         run: |
+          npm install --no-audit --no-fund
           npx --yes wrangler@4 deploy 2>&1 | tee deploy.log
           grep -o 'https://[a-z0-9.-]*workers\.dev' deploy.log | head -1 > url.txt
           echo "URL: $(cat url.txt)"
