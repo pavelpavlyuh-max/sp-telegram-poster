@@ -1,0 +1,326 @@
+// Smart Position — Telegram-бот на Cloudflare Workers.
+// Мгновенно отвечает на кнопки (webhook) и раз в минуту публикует/напоминает (cron).
+// Очередь и state.json живут в GitHub-репозитории; Claude пишет только queue/, Worker — только state.json.
+
+const REPO = "pavelpavlyuh-max/sp-telegram-poster";
+const BRANCH = "main";
+const CHANNEL = "@smartposition_media";
+const SLOTS = ["11:00", "15:00", "19:00"];
+const BATCH_AT = "10:00";       // МСК
+const REMIND_HOURS = 4;          // сколько ждать утверждения после времени поста
+const H = 3600e3, MIN = 60e3;
+const WD = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
+const MON = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
+const LEGEND = "⏳ ждёт утверждения · ✅ утверждён · ✏️ ждёт правок · 📣 вышел · ⏭ пропущен";
+
+// ───────── время (фиксированные смещения: МСК +3, Тбилиси +4) ─────────
+const tzp = (d, off) => { const x = new Date(d.getTime() + off * H); return { y: x.getUTCFullYear(), mo: x.getUTCMonth() + 1, d: x.getUTCDate(), h: x.getUTCHours(), mi: x.getUTCMinutes(), wd: x.getUTCDay() }; };
+const mk = (y, mo, d, h, mi, off) => new Date(Date.UTC(y, mo - 1, d, h, mi) - off * H);
+const p2 = n => String(n).padStart(2, "0");
+const hm = d => { const p = tzp(d, 3); return `${p2(p.h)}:${p2(p.mi)}`; };
+const iso = d => { const p = tzp(d, 3); return `${p.y}-${p2(p.mo)}-${p2(p.d)}T${p2(p.h)}:${p2(p.mi)}:00+03:00`; };
+const dayStr = d => { const p = tzp(d, 3); return `${p.y}-${p2(p.mo)}-${p2(p.d)}`; };
+const when = d => { const m = tzp(d, 3), t = tzp(d, 4); return `${WD[m.wd]} ${m.d} ${MON[m.mo - 1]}, ${p2(m.h)}:${p2(m.mi)} МСК (${p2(t.h)}:${p2(t.mi)} Тбилиси)`; };
+const dayTitle = day => { const [y, mo, d] = day.split("-").map(Number); const x = new Date(Date.UTC(y, mo - 1, d)); return `${WD[x.getUTCDay()]} ${d} ${MON[mo - 1]}`; };
+
+function parseTime(txt, old, now) {
+  const t = txt.toLowerCase().trim();
+  const off = /тб|тбил/.test(t) ? 4 : 3;
+  let m;
+  if ((m = t.match(/^\+\s*(\d+)\s*(ч|час|h)/))) return new Date(now.getTime() + +m[1] * H);
+  if ((m = t.match(/^\+\s*(\d+)\s*(м|мин|m)/))) return new Date(now.getTime() + +m[1] * MIN);
+  if (t.startsWith("сейчас")) return now;
+  const n = tzp(now, off);
+  if ((m = t.match(/(\d{1,2})\.(\d{1,2})\D+(\d{1,2})[:.](\d{2})/))) return mk(n.y, +m[2], +m[1], +m[3], +m[4], off);
+  if ((m = t.match(/(\d{1,2})[:.](\d{2})/))) {
+    const b = t.includes("завтра") ? tzp(new Date(now.getTime() + 24 * H), off) : tzp(old, off);
+    return mk(b.y, b.mo, b.d, +m[1], +m[2], off);
+  }
+  return null;
+}
+
+// ───────── GitHub ─────────
+const b64enc = s => { const b = new TextEncoder().encode(s); let r = ""; for (let i = 0; i < b.length; i += 0x8000) r += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(r); };
+const b64dec = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g, "")), c => c.charCodeAt(0)));
+
+async function gh(env, path, opt = {}) {
+  const r = await fetch(`https://api.github.com/repos/${REPO}${path}`, {
+    ...opt, headers: { "Authorization": `Bearer ${env.GH_WRITE_TOKEN}`, "Accept": "application/vnd.github+json",
+      "User-Agent": "sp-worker", "X-GitHub-Api-Version": "2022-11-28", ...(opt.headers || {}) } });
+  if (!r.ok && r.status !== 409 && r.status !== 422) throw new Error(`GitHub ${path}: ${r.status} ${await r.text()}`);
+  return r;
+}
+
+async function loadState(env) {
+  const r = await gh(env, `/contents/state.json?ref=${BRANCH}`);
+  const j = await r.json();
+  const s = JSON.parse(b64dec(j.content));
+  for (const [k, v] of [["offset", 0], ["posts", {}], ["days", {}], ["msgmap", {}], ["await", null]]) if (!(k in s)) s[k] = v;
+  return { s, sha: j.sha, orig: JSON.stringify(s) };
+}
+
+async function saveState(env, st, dirty, msg) {
+  let { s, sha } = st;
+  const keys = Object.keys(s.msgmap); if (keys.length > 400) s.msgmap = Object.fromEntries(keys.slice(-300).map(k => [k, s.msgmap[k]]));
+  if (JSON.stringify(s) === st.orig) return;
+  for (let i = 0; i < 4; i++) {
+    const r = await gh(env, "/contents/state.json", { method: "PUT", body: JSON.stringify({
+      message: msg, sha, branch: BRANCH, content: b64enc(JSON.stringify(s, null, 1)),
+      committer: { name: "sp-worker", email: "sp-worker@users.noreply.github.com" } }) });
+    if (r.ok) return;
+    // конфликт: накладываем наши изменения на свежую версию
+    const fresh = await loadState(env);
+    for (const n of dirty.posts) fresh.s.posts[n] = s.posts[n];
+    for (const d of dirty.days) fresh.s.days[d] = s.days[d];
+    Object.assign(fresh.s.msgmap, s.msgmap);
+    fresh.s.await = s.await; fresh.s.offset = Math.max(fresh.s.offset || 0, s.offset || 0);
+    s = fresh.s; sha = fresh.sha;
+  }
+  throw new Error("state.json: не удалось сохранить после 4 попыток");
+}
+
+async function loadPosts(env, s, now) {
+  const ref = await (await gh(env, `/git/ref/heads/${BRANCH}`)).json();
+  const commit = ref.object.sha;
+  const tree = await (await gh(env, `/git/trees/${commit}?recursive=1`)).json();
+  const since = dayStr(new Date(now.getTime() - 24 * H));
+  const files = tree.tree.filter(e => /^queue\/\d{4}-\d{2}-\d{2}\/[^/]+\/post\.json$/.test(e.path) && e.path.slice(6, 16) >= since);
+  const raw = p => `https://raw.githubusercontent.com/${REPO}/${commit}/${p}`;
+  const posts = await Promise.all(files.map(async e => {
+    const p = await (await fetch(raw(e.path))).json();
+    const [, day, n] = e.path.split("/");
+    const name = `${day}/${n}`;
+    const st = s.posts[name] ||= { approved_rev: 0, shown_rev: 0, edits: [] };
+    st.edits ||= [];
+    return { name, day, n, p, rev: +(p.rev || 1), at: new Date(st.at || p.at), st,
+             img: p.image ? raw(`queue/${day}/${n}/${p.image}`) : null };
+  }));
+  return posts.sort((a, b) => a.at - b.at);
+}
+
+// ───────── Telegram ─────────
+async function tg(env, method, body) {
+  const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/${method}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!j.ok) throw new Error(`${method}: ${j.description}`);
+  return j.result;
+}
+
+// ───────── логика (общая для webhook и cron) ─────────
+class Bot {
+  constructor(env, st, posts, now) {
+    this.env = env; this.st = st; this.s = st.s; this.posts = posts; this.now = now;
+    this.dirty = { posts: new Set(), days: new Set() };
+  }
+  touch(x) { this.dirty.posts.add(x.name); }
+  day(d) { this.dirty.days.add(d); return this.s.days[d] ||= {}; }
+  async say(text, kb, replyTo) {
+    try {
+      return await tg(this.env, "sendMessage", { chat_id: this.s.admin_chat, text, parse_mode: "HTML",
+        disable_web_page_preview: true, reply_markup: kb, reply_to_message_id: replyTo });
+    } catch (e) { console.log("say", e.message); return null; }
+  }
+  async sendPost(chat, x, kb) {
+    const text = x.p.text;
+    if (x.img && text.length <= 1024)
+      return [await tg(this.env, "sendPhoto", { chat_id: chat, photo: x.img, caption: text, parse_mode: "HTML", reply_markup: kb })];
+    const out = [];
+    if (x.img) out.push(await tg(this.env, "sendPhoto", { chat_id: chat, photo: x.img }));
+    out.push(await tg(this.env, "sendMessage", { chat_id: chat, text, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: kb }));
+    return out;
+  }
+  byName(n) { return this.posts.find(x => x.name === n); }
+  done(x) { return ["published", "skipped"].includes(x.st.status); }
+  editPending(x) { return x.st.edits.some(e => e.rev >= x.rev); }
+  approved(x) { return x.st.approved_rev === x.rev; }
+  topic(x) { return x.p.topic || x.name; }
+  icon(x) { return x.st.status === "published" ? "📣" : x.st.status === "skipped" ? "⏭" : this.editPending(x) ? "✏️" : this.approved(x) ? "✅" : "⏳"; }
+  dayRows(day) { return this.posts.filter(x => x.day === day).sort((a, b) => a.at - b.at); }
+  dayList(day) { return this.dayRows(day).map(x => `• <b>${hm(x.at)}</b> — ${this.topic(x)} ${this.icon(x)}`).join("\n"); }
+  dayKb(day, only) {
+    const rows = (only || this.dayRows(day).filter(x => !this.done(x))).sort((a, b) => a.at - b.at);
+    return { inline_keyboard: rows.map(x => [{ text: `${hm(x.at)} · ${this.topic(x).slice(0, 40)}`, callback_data: `show:${x.name}` }]) };
+  }
+  postKb(n) {
+    return { inline_keyboard: [
+      [{ text: "✅ Опубликовать", callback_data: `ok:${n}` }, { text: "🕒 Время", callback_data: `time:${n}` }],
+      [{ text: "✏️ Правки", callback_data: `edit:${n}` }, { text: "❌ Пропустить", callback_data: `no:${n}` }],
+      [{ text: "📋 Все посты дня", callback_data: `list:${n.split("/")[0]}` }]] };
+  }
+  timeKb(n) {
+    return { inline_keyboard: [SLOTS.map(sl => ({ text: sl, callback_data: `set:${n}:${sl.replace(":", "")}` })),
+      [{ text: "⚡ Сейчас", callback_data: `set:${n}:now` }]] };
+  }
+  async show(x, title = "👀 Превью") {
+    await this.say(`${title}: <b>${this.topic(x)}</b>`);
+    const msgs = await this.sendPost(this.s.admin_chat, x);
+    const state = this.approved(x) ? "✅ утверждён" : "⏳ ждёт утверждения";
+    const ctl = await this.say(`🗓 Выйдет: <b>${when(x.at)}</b>\nСтатус: ${state}\n\nОтветь на этот пост сообщением — это будут правки.`, this.postKb(x.name));
+    for (const m of [...msgs, ctl].filter(Boolean)) this.s.msgmap[m.message_id] = x.name;
+    x.st.shown_rev = x.rev; this.touch(x);
+  }
+  async publish(x) {
+    try {
+      const msgs = await this.sendPost(CHANNEL, x);
+      const id = msgs[msgs.length - 1].message_id;
+      Object.assign(x.st, { status: "published", url: `https://t.me/${CHANNEL.slice(1)}/${id}`, published_at: iso(this.now) });
+      this.touch(x);
+      await this.say(`📣 <b>Опубликовано:</b> «${this.topic(x)}»\n${x.st.url}`);
+    } catch (e) {
+      await this.say(`⚠️ Не смог опубликовать «${this.topic(x)}»: ${e.message}`);
+    }
+  }
+  async setTime(x, nw) {
+    const other = this.posts.find(o => o.day === x.day && o !== x && !this.done(o) && Math.abs(o.at - nw) < MIN);
+    if (other) { other.st.at = iso(x.at); other.at = x.at; this.touch(other); }
+    x.st.at = iso(nw); x.at = nw; this.touch(x);
+    const note = other ? `\n🔁 Поменял местами с «${this.topic(other)}»` : "";
+    const late = this.approved(x) && nw <= this.now ? "\n⚡ Время уже наступило — пост утверждён, публикую сейчас." : "";
+    await this.say(`🕒 <b>Время обновлено.</b>${note}${late}\n\nПосты на ${dayTitle(x.day)}:\n${this.dayList(x.day)}`, this.dayKb(x.day));
+    if (late) await this.publish(x);
+  }
+  async addEdit(x, text, replyTo) {
+    x.st.edits.push({ rev: x.rev, text, ts: iso(this.now) });
+    x.st.approved_rev = 0; this.touch(x); this.s.await = null;
+    await this.say(`✍️ <b>Правки записаны</b> для «${this.topic(x)}».\nClaude забирает их раз в час (10:00–22:00 Тбилиси) и пришлёт сюда новую версию на утверждение. Срочно — напиши Claude в чат.`, null, replyTo);
+  }
+
+  async update(u) {
+    const s = this.s;
+    if (u.update_id <= (s.offset || 0)) return;          // повтор от Telegram
+    s.offset = u.update_id;
+    if (u.callback_query) {
+      const cq = u.callback_query;
+      if (cq.from.id !== s.admin_chat) return;
+      tg(this.env, "answerCallbackQuery", { callback_query_id: cq.id, text: "✍️ Записал" }).catch(() => {});
+      const data = cq.data || ""; const i = data.indexOf(":");
+      const act = data.slice(0, i); let arg = data.slice(i + 1), val = null;
+      if (act === "list") return this.say(`📋 Посты на ${dayTitle(arg)}:\n${this.dayList(arg)}\n\n<i>${LEGEND}</i>`, this.dayKb(arg));
+      if (act === "set") { const j = arg.lastIndexOf(":"); val = arg.slice(j + 1); arg = arg.slice(0, j); }
+      const x = this.byName(arg);
+      if (!x) return this.say("Пост не найден — возможно, он из старого дня.");
+      if (this.done(x)) return this.say(`Пост «${this.topic(x)}» уже ${x.st.status === "published" ? "вышел" : "пропущен"}.`);
+      const t = this.topic(x);
+      if (act === "show") return this.show(x);
+      if (act === "ok") {
+        if (this.editPending(x)) return this.say(`✏️ По «${t}» ждём новую версию с правками — утвердишь её, когда придёт.`);
+        x.st.approved_rev = x.rev; this.touch(x);
+        if (x.at <= this.now) { await this.say(`✅ <b>Утверждено:</b> «${t}». Время уже наступило — публикую сейчас.`); return this.publish(x); }
+        return this.say(`✅ <b>Утверждено:</b> «${t}».\nВыйдет ${when(x.at)}.`);
+      }
+      if (act === "no") { x.st.status = "skipped"; this.touch(x); return this.say(`⏭ Пропускаю «${t}».\n\n${this.dayList(x.day)}`); }
+      if (act === "time") {
+        s.await = { kind: "time", name: x.name };
+        return this.say(`🕒 «${t}» сейчас стоит на <b>${hm(x.at)} МСК</b>.\nВыбери слот кнопкой (если он занят — посты поменяются местами) или напиши время: <code>16:30</code>, <code>+2ч</code>, <code>завтра 12:00</code>, <code>07.12 19:00</code>. По умолчанию МСК, для Тбилиси допиши «тб».`, this.timeKb(x.name));
+      }
+      if (act === "set") {
+        let nw = this.now;
+        if (val !== "now") { const b = tzp(x.at, 3); nw = mk(b.y, b.mo, b.d, +val.slice(0, 2), +val.slice(2), 3); }
+        s.await = null; return this.setTime(x, nw);
+      }
+      if (act === "edit") { s.await = { kind: "edit", name: x.name }; return this.say(`✏️ Напиши одним сообщением, что поменять в «${t}» (текст, заголовок, картинка, тон).`); }
+      return;
+    }
+    const m = u.message;
+    if (!m || m.chat.id !== s.admin_chat || !m.text) return;
+    const txt = m.text.trim();
+    const rep = m.reply_to_message;
+    if (rep && s.msgmap[rep.message_id]) {
+      const x = this.byName(s.msgmap[rep.message_id]);
+      if (x && !this.done(x)) return this.addEdit(x, txt, m.message_id);
+    }
+    if (s.await) {
+      const x = this.byName(s.await.name);
+      if (x && s.await.kind === "edit") return this.addEdit(x, txt, m.message_id);
+      if (x && s.await.kind === "time") {
+        const nw = parseTime(txt, x.at, this.now);
+        if (!nw) return this.say("Не понял время 🤔 Примеры: <code>16:30</code>, <code>+2ч</code>, <code>завтра 12:00</code>");
+        s.await = null; return this.setTime(x, nw);
+      }
+    }
+    if (["/start", "/help", "/list"].includes(txt)) {
+      const today = dayStr(this.now);
+      const days = [...new Set(this.posts.map(x => x.day))].filter(d => d >= today).sort();
+      if (!days.length) return this.say("Сейчас в очереди пусто. Пачка постов приходит в 10:00 МСК.");
+      for (const d of days) await this.say(`📋 Посты на ${dayTitle(d)}:\n${this.dayList(d)}`, this.dayKb(d));
+      return;
+    }
+    return this.say("Чтобы внести правки — ответь (reply) на нужный пост или нажми «✏️ Правки». Список постов: /list");
+  }
+
+  async tick() {
+    const now = this.now, today = dayStr(now);
+    const [bh, bm] = BATCH_AT.split(":").map(Number);
+    // 1) утренняя пачка
+    for (const day of [...new Set(this.posts.map(x => x.day))].sort()) {
+      const ds = this.s.days[day] || {};
+      if (ds.batch_sent || day < today) continue;
+      const [y, mo, d] = day.split("-").map(Number);
+      if (now < mk(y, mo, d, bh, bm, 3)) continue;
+      for (const x of this.dayRows(day)) if (!x.st.shown_rev) { x.st.shown_rev = -1; this.touch(x); }
+      await this.say(`☀️ <b>Посты на ${dayTitle(day)}</b>\n\n${this.dayList(day)}\n\nНажми на пост — пришлю его целиком с меню.`, this.dayKb(day));
+      Object.assign(this.day(day), { batch_sent: true, last_remind: iso(now) });
+    }
+    // 2) новые версии, публикация, пропуски
+    for (const x of this.posts) {
+      if (this.done(x) || !this.s.days[x.day]?.batch_sent) continue;
+      if (x.st.shown_rev > 0 && x.rev > x.st.shown_rev) await this.show(x, `✏️ Новая версия (v${x.rev})`);
+      if (this.approved(x) && x.at <= now) { await this.publish(x); continue; }
+      const dl = new Date(x.at.getTime() + REMIND_HOURS * H);
+      if (!this.approved(x) && now >= dl) {
+        x.st.status = "skipped"; this.touch(x);
+        await this.say(`⏭ «${this.topic(x)}» не утверждён до ${hm(dl)} МСК — считаю пропущенным.`);
+      }
+    }
+    // 3) напоминания раз в час
+    const ds = this.s.days[today];
+    if (ds?.batch_sent && now - new Date(ds.last_remind || now) >= 58 * MIN) {
+      const wait = this.dayRows(today).filter(x => !this.done(x) && !this.approved(x) && !this.editPending(x));
+      if (wait.length) {
+        this.day(today).last_remind = iso(now);
+        const lines = wait.map(x => `• <b>${hm(x.at)}</b> — «${this.topic(x)}» (жду до ${hm(new Date(x.at.getTime() + REMIND_HOURS * H))})`).join("\n");
+        await this.say(`⏰ <b>Нужно утвердить:</b>\n${lines}`, this.dayKb(today, wait));
+      }
+    }
+  }
+}
+
+async function session(env, fn, msg) {
+  const now = new Date();
+  const st = await loadState(env);
+  const posts = await loadPosts(env, st.s, now);
+  const bot = new Bot(env, st, posts, now);
+  await fn(bot);
+  await saveState(env, st, bot.dirty, msg);
+}
+
+async function secretOf(env) {
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.TELEGRAM_TOKEN));
+  return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+}
+
+export default {
+  async fetch(req, env, ctx) {
+    const url = new URL(req.url);
+    if (url.pathname === "/tg" && req.method === "POST") {
+      if (req.headers.get("X-Telegram-Bot-Api-Secret-Token") !== await secretOf(env)) return new Response("no", { status: 403 });
+      const u = await req.json();
+      try { await session(env, b => b.update(u), "state: tap"); }
+      catch (e) { console.log("update error", e.stack || e.message); }
+      return new Response("ok");
+    }
+    if (url.pathname === "/health") {
+      try {
+        const st = await loadState(env);
+        return Response.json({ ok: true, admin: !!st.s.admin_chat, days: Object.keys(st.s.days), time_msk: hm(new Date()) });
+      } catch (e) { return Response.json({ ok: false, error: e.message }, { status: 500 }); }
+    }
+    return new Response("SP worker");
+  },
+  async scheduled(ev, env, ctx) {
+    await session(env, b => b.tick(), "state: tick");
+  },
+};
+
+export { Bot, parseTime, tzp, mk, iso, hm, when, dayStr };
