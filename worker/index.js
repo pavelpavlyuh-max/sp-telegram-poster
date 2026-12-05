@@ -183,7 +183,7 @@ class Bot {
   async addEdit(x, text, replyTo) {
     x.st.edits.push({ rev: x.rev, text, ts: iso(this.now) });
     x.st.approved_rev = 0; this.touch(x); this.s.await = null;
-    await this.say(`✍️ <b>Правки записаны</b> для «${this.topic(x)}».\nClaude забирает их раз в час (10:00–22:00 Тбилиси) и пришлёт сюда новую версию на утверждение. Срочно — напиши Claude в чат.`, null, replyTo);
+    await this.say(`✅ <b>Учтено.</b> Правки к «${this.topic(x)}» переданы Claude.\nНовая версия придёт сюда в течение часа (10:00–22:00 Тбилиси). Срочно — напиши Claude в чат.`, null, replyTo);
   }
 
   async update(u) {
