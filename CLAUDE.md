@@ -1,11 +1,11 @@
 # Smart Position — Telegram-автопостинг (инструкция для Claude)
 
 Канал: @smartposition_media. Бот: @sp_posting_bot. Автор: Павел (общение на «ты», русский).
-Бот (`poster.py`) крутится в GitHub Actions каждые ~5 минут и при каждом пуше в `queue/`.
+Бот — Cloudflare Worker `sp-worker` (`worker/index.js`, https://sp-worker.smartposition.workers.dev/health): кнопки через webhook мгновенно, публикация/пачка/напоминания раз в минуту. Читает `queue/` и пишет `state.json` прямо в этом репозитории через GitHub API. Выкладка — workflow `deploy-worker` при пуше в `worker/**`. `poster.py` — старая версия на GitHub Actions, отключена, оставлена как запасной вариант.
 
 ## Разделение файлов (важно — иначе конфликты в git)
 - Claude пишет ТОЛЬКО в `queue/`. Никогда не трогай `state.json`, `poster.py`, workflow без прямой просьбы Павла.
-- Бот пишет ТОЛЬКО `state.json`.
+- Бот (Worker) пишет ТОЛЬКО `state.json`.
 - Перед пушем: `git pull --rebase origin main`, потом `git push origin HEAD:main`. При отказе — повтори pull/push.
 
 ## Формат поста
