@@ -323,12 +323,15 @@ export default {
         await page.setViewport({ width: 375, height: 812, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
         await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: "dark" }]);
         await page.setExtraHTTPHeaders({ "Accept-Language": "ru-RU,ru;q=0.9" });
-        await page.goto(`https://polymarket.com/ru/event/${slug}`, { waitUntil: "networkidle2", timeout: 45000 });
-        await page.addStyleTag({ content: "[id*=cookie],[class*=cookie],[class*=Cookie],[id*=intercom],iframe{display:none!important}" });
-        await new Promise(r => setTimeout(r, 2500));
+        await page.goto(`https://polymarket.com/ru/event/${slug}`, { waitUntil: "domcontentloaded", timeout: 30000 });
+        await page.waitForSelector("h1", { timeout: 20000 }).catch(() => {});
+        await new Promise(r => setTimeout(r, 6000));
+        await page.addStyleTag({ content: "[id*=cookie],[class*=cookie],[class*=Cookie],[id*=intercom],iframe{display:none!important}" }).catch(() => {});
         const png = await page.screenshot({ type: "png" });
         return new Response(png, { headers: { "Content-Type": "image/png" } });
-      } finally { await browser.close(); }
+      } catch (e) {
+        return new Response("shot error: " + (e.stack || e.message), { status: 500 });
+      } finally { await browser.close().catch(() => {}); }
     }
     if (url.pathname === "/health") {
       try {
