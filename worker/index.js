@@ -338,8 +338,9 @@ export default {
       if (url.searchParams.get("key") !== await secretOf(env)) return new Response("no", { status: 403 });
       const slug = (url.searchParams.get("slug") || "").replace(/[^a-z0-9-]/gi, "");
       if (!slug) return new Response("slug?", { status: 400 });
-      const browser = await puppeteer.launch(env.BROWSER);
+      let browser;
       try {
+        browser = await puppeteer.launch(env.BROWSER);
         const page = await browser.newPage();
         const desktop = url.searchParams.get("mode") === "desktop";
         await page.setViewport(desktop ? { width: 1280, height: 1000, deviceScaleFactor: 1.5 }
@@ -354,7 +355,7 @@ export default {
         return new Response(png, { headers: { "Content-Type": "image/png" } });
       } catch (e) {
         return new Response("shot error: " + (e.stack || e.message), { status: 500 });
-      } finally { await browser.close().catch(() => {}); }
+      } finally { if (browser) await browser.close().catch(() => {}); }
     }
     if (url.pathname === "/health") {
       try {

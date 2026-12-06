@@ -22,17 +22,18 @@ jobs:
       - name: take
         run: |
           K=$(printf '%s' "$TELEGRAM_TOKEN" | sha256sum | cut -c1-32)
-          shot() { for i in 1 2 3; do
+          shot() { for i in 1 2 3 4; do
               code=$(curl -s -m 100 -o "$2" -w '%{http_code}' "$W/shot?slug=$1&mode=${3:-mobile}&key=$K")
               file "$2" | grep -q PNG && { echo "ok $1 -> $2"; return 0; }
-              echo "retry $1 (http $code): $(head -c 600 "$2" 2>/dev/null)"; sleep 5; done; echo "FAIL $1"; rm -f "$2"; }
+              echo "retry $1 (http $code): $(head -c 600 "$2" 2>/dev/null)"; sleep 20; done; echo "FAIL $1"; rm -f "$2"; }
           if [ -n "${{ github.event.inputs.slug }}" ]; then mkdir -p shots; shot "${{ github.event.inputs.slug }}" shots/test_raw.png desktop; fi
           for f in queue/*/*/shot.txt; do [ -f "$f" ] || continue; d=$(dirname "$f")
             read -r slug mode < "$f"; [ -f "$d/shot_raw.png" ] || shot "$slug" "$d/shot_raw.png" "${mode:-desktop}"; done
       - name: save
         run: |
           git config user.name "sp-shots"; git config user.email "sp-shots@users.noreply.github.com"
-          git add -A queue shots 2>/dev/null || true
+          git add -A queue
+          if [ -d shots ]; then git add -A shots; fi
           git diff --cached --quiet && exit 0
           git commit -m "shots"
           for i in 1 2 3 4 5; do git pull --rebase origin main && git push origin HEAD:main && exit 0; sleep 3; done; exit 1
