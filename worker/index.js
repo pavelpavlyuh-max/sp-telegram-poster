@@ -109,6 +109,19 @@ async function tg(env, method, body) {
   return j.result;
 }
 
+// фото отправляем файлом: Telegram не всегда может сам скачать картинку по ссылке GitHub
+async function tgPhoto(env, fields, imgUrl) {
+  const r = await fetch(imgUrl);
+  if (!r.ok) throw new Error(`картинка не скачалась: ${r.status}`);
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) if (v != null) fd.append(k, typeof v === "object" ? JSON.stringify(v) : String(v));
+  fd.append("photo", new Blob([await r.arrayBuffer()], { type: "image/png" }), "post.png");
+  const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_TOKEN}/sendPhoto`, { method: "POST", body: fd });
+  const j = await res.json();
+  if (!j.ok) throw new Error(`sendPhoto: ${j.description}`);
+  return j.result;
+}
+
 // ───────── логика (общая для webhook и cron) ─────────
 class Bot {
   constructor(env, st, posts, now) {
@@ -132,9 +145,9 @@ class Bot {
   async sendPost(chat, x, kb) {
     const text = x.p.text;
     if (x.img && text.length <= 1024)
-      return [await tg(this.env, "sendPhoto", { chat_id: chat, photo: x.img, caption: text, parse_mode: "HTML", reply_markup: kb })];
+      return [await tgPhoto(this.env, { chat_id: chat, caption: text, parse_mode: "HTML", reply_markup: kb }, x.img)];
     const out = [];
-    if (x.img) out.push(await tg(this.env, "sendPhoto", { chat_id: chat, photo: x.img }));
+    if (x.img) out.push(await tgPhoto(this.env, { chat_id: chat }, x.img));
     out.push(await tg(this.env, "sendMessage", { chat_id: chat, text, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: kb }));
     return out;
   }
@@ -162,7 +175,9 @@ class Bot {
   }
   async show(x, title = "👀 Превью") {
     await this.say(`${title}: <b>${this.topic(x)}</b>`);
-    const msgs = await this.sendPost(this.s.admin_chat, x);
+    let msgs;
+    try { msgs = await this.sendPost(this.s.admin_chat, x); }
+    catch (e) { await this.say(`⚠️ Не смог показать пост: ${e.message}\nНапиши Claude в чат — разберётся.`); return; }
     const state = this.approved(x) ? "✅ утверждён" : "⏳ ждёт утверждения";
     const ctl = await this.say(`🗓 Выйдет: <b>${when(x.at)}</b>\nСтатус: ${state}\n\nОтветь на этот пост сообщением — это будут правки.`, this.postKb(x.name));
     for (const m of [...msgs, ctl].filter(Boolean)) this.s.msgmap[m.message_id] = x.name;
