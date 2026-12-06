@@ -38,22 +38,24 @@ def render(sp, out):
     d.text((64, H - 78), sp.get("footer", "ДАННЫЕ: POLYMARKET"), font=M(22), fill=GR, anchor="lm")
     y = 180
     title = sp.get("title", [])
-    size = min(fit(t, W - 128, 96) for t in title) if title else 96
+    shot_mode = bool(sp.get("shot"))          # со скрином — компактная шапка, скрин во всю ширину
+    tmax = 70 if shot_mode else 96
+    size = min(fit(t, W - 128, tmax) for t in title) if title else tmax
     for t in title:
         d.text((60, y), t, font=D(size), fill=WH); y += int(size * 1.06)
-    y += 20
+    y += 10 if shot_mode else 20
     if sp.get("big"):
-        bs = fit(sp["big"], 600, 190)
+        bs = fit(sp["big"], 600, 140 if shot_mode else 190)
         d.text((60, y), sp["big"], font=D(bs), fill=ACC, anchor="la")
-        ly = y + 50
+        ly = y + (25 if shot_mode else 50)
         for i, l in enumerate(sp.get("big_label", [])):
             d.text((W - 64, ly), l, font=D(44, "Bold") if i == 0 else M(22), fill=WH if i == 0 else GR, anchor="ra")
             ly += 60
-        y += bs + 40
+        y += bs + (25 if shot_mode else 40)
     if sp.get("now"):
         d.rectangle((64, y, W - 64, y + 64), outline=ACC, width=2)
-        d.text((88, y + 32), sp["now"], font=M(26, True), fill=WH, anchor="lm"); y += 100
-    bottom = H - 170
+        d.text((88, y + 32), sp["now"], font=M(26, True), fill=WH, anchor="lm"); y += 84 if shot_mode else 100
+    bottom = H - 150 if shot_mode else H - 170
     if sp.get("shot"):
         sh = Image.open(sp["shot"]).convert("RGB")
         bw, bh = W - 128, bottom - y
