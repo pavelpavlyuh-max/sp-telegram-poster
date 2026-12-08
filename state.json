@@ -77,7 +77,10 @@
   "2026-12-08/3": {
    "approved_rev": 1,
    "shown_rev": 1,
-   "edits": []
+   "edits": [],
+   "status": "published",
+   "url": "https://t.me/smartposition_media/14",
+   "published_at": "2026-12-08T19:00:00+03:00"
   },
   "2026-12-08/1": {
    "approved_rev": 1,
