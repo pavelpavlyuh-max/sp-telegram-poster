@@ -76,17 +76,17 @@
   },
   "2026-12-08/3": {
    "approved_rev": 0,
-   "shown_rev": 0,
+   "shown_rev": -1,
    "edits": []
   },
   "2026-12-08/1": {
    "approved_rev": 0,
-   "shown_rev": 0,
+   "shown_rev": -1,
    "edits": []
   },
   "2026-12-08/2": {
    "approved_rev": 0,
-   "shown_rev": 0,
+   "shown_rev": -1,
    "edits": []
   }
  },
@@ -102,6 +102,10 @@
   "2026-12-07": {
    "batch_sent": true,
    "last_remind": "2026-12-07T10:00:00+03:00"
+  },
+  "2026-12-08": {
+   "batch_sent": true,
+   "last_remind": "2026-12-08T10:00:00+03:00"
   }
  },
  "msgmap": {
