@@ -144,8 +144,15 @@ class Bot {
   }
   async sendPost(chat, x, kb) {
     const text = x.p.text;
-    if (x.img && text.length <= 1024)
-      return [await tgPhoto(this.env, { chat_id: chat, caption: text, parse_mode: "HTML", reply_markup: kb }, x.img)];
+    // Telegram считает лимит подписи (1024) по видимому тексту, без HTML-тегов
+    const visible = text.replace(/<[^>]+>/g, "").replace(/&(lt|gt|amp|quot|#39|#x27);/g, "x");
+    if (x.img && visible.length <= 1024) {
+      try {
+        return [await tgPhoto(this.env, { chat_id: chat, caption: text, parse_mode: "HTML", reply_markup: kb }, x.img)];
+      } catch (e) {
+        console.log("caption", e.message);   // не влезло — отправим картинку и текст отдельно
+      }
+    }
     const out = [];
     if (x.img) out.push(await tgPhoto(this.env, { chat_id: chat }, x.img));
     out.push(await tg(this.env, "sendMessage", { chat_id: chat, text, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: kb }));
