@@ -6,7 +6,10 @@ const REPO = "pavelpavlyuh-max/sp-telegram-poster";
 const BRANCH = "main";
 const CHANNEL = "@smartposition_media";
 const SLOTS = ["11:00", "15:00", "19:00"];
-const BATCH_AT = "10:00";       // МСК
+// Пачка на завтра приходит накануне вечером, напоминания — по расписанию (всё по Тбилиси, решение Павла 10.12)
+const BATCH_TB = [22, 0];          // накануне дня постов, 22:00 Тбилиси
+const REMIND_TB = [[-1, 23], [0, 0], [0, 11]];  // [смещение в днях от дня постов, час Тбилиси]
+const CAP = 1024;                  // лимит подписи к картинке в Telegram
 const REMIND_HOURS = 4;          // сколько ждать утверждения после времени поста
 const H = 3600e3, MIN = 60e3;
 const WD = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
@@ -44,6 +47,29 @@ function parseTime(txt, old, now) {
 // ───────── GitHub ─────────
 const b64enc = s => { const b = new TextEncoder().encode(s); let r = ""; for (let i = 0; i < b.length; i += 0x8000) r += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(r); };
 const b64dec = s => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g, "")), c => c.charCodeAt(0)));
+
+// текст сообщения Telegram + entities → HTML (для «Правок обычных»)
+const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+function entitiesToHtml(text, ents = []) {
+  const TAG = { bold: "b", italic: "i", underline: "u", strikethrough: "s", spoiler: "tg-spoiler", code: "code", pre: "pre", blockquote: "blockquote", expandable_blockquote: "blockquote expandable" };
+  const open = {}, close = {};
+  for (const e of [...ents].sort((a, b) => a.offset - b.offset || b.length - a.length)) {
+    let o, c;
+    if (e.type === "text_link") { o = `<a href="${esc(e.url).replace(/"/g, "&quot;")}">`; c = "</a>"; }
+    else if (TAG[e.type]) { o = `<${TAG[e.type]}>`; c = `</${TAG[e.type].split(" ")[0]}>`; }
+    else continue;
+    (open[e.offset] ||= []).push(o);
+    (close[e.offset + e.length] ||= []).unshift(c);
+  }
+  let out = "";
+  for (let i = 0; i <= text.length; i++) {
+    if (close[i]) out += close[i].join("");
+    if (open[i]) out += open[i].join("");
+    if (i < text.length) out += esc(text[i]);
+  }
+  return out;
+}
+const visibleLen = html => html.replace(/<[^>]+>/g, "").replace(/&(lt|gt|amp|quot|#39|#x27);/g, "x").length;
 
 async function gh(env, path, opt = {}) {
   const r = await fetch(`https://api.github.com/repos/${REPO}${path}`, {
@@ -142,11 +168,12 @@ class Bot {
       try { return await tg(this.env, "sendMessage", { chat_id: this.s.admin_chat, text, parse_mode: "HTML" }); } catch { return null; }
     }
   }
+  // текст поста: ручная правка Павла действует, пока Claude не выпустил новую версию (rev)
+  text(x) { const m = x.st.manual; return m && m.base_rev === x.rev ? m.text : x.p.text; }
   async sendPost(chat, x, kb) {
-    const text = x.p.text;
+    const text = this.text(x);
     // Telegram считает лимит подписи (1024) по видимому тексту, без HTML-тегов
-    const visible = text.replace(/<[^>]+>/g, "").replace(/&(lt|gt|amp|quot|#39|#x27);/g, "x");
-    if (x.img && visible.length <= 1024) {
+    if (x.img && visibleLen(text) <= CAP) {
       try {
         return [await tgPhoto(this.env, { chat_id: chat, caption: text, parse_mode: "HTML", reply_markup: kb }, x.img)];
       } catch (e) {
@@ -173,8 +200,8 @@ class Bot {
   postKb(n) {
     return { inline_keyboard: [
       [{ text: "✅ Опубликовать", callback_data: `ok:${n}` }, { text: "🕒 Время", callback_data: `time:${n}` }],
-      [{ text: "✏️ Правки", callback_data: `edit:${n}` }, { text: "❌ Пропустить", callback_data: `no:${n}` }],
-      [{ text: "📋 Все посты дня", callback_data: `list:${n.split("/")[0]}` }]] };
+      [{ text: "✏️ Правки обычные", callback_data: `man:${n}` }, { text: "🤖 Правки Клоду", callback_data: `edit:${n}` }],
+      [{ text: "❌ Пропустить", callback_data: `no:${n}` }, { text: "📋 Все посты дня", callback_data: `list:${n.split("/")[0]}` }]] };
   }
   timeKb(n) {
     return { inline_keyboard: [SLOTS.map(sl => ({ text: sl, callback_data: `set:${n}:${sl.replace(":", "")}` })),
@@ -186,7 +213,7 @@ class Bot {
     try { msgs = await this.sendPost(this.s.admin_chat, x); }
     catch (e) { await this.say(`⚠️ Не смог показать пост: ${e.message}\nНапиши Claude в чат — разберётся.`); return; }
     const state = this.approved(x) ? "✅ утверждён" : "⏳ ждёт утверждения";
-    const ctl = await this.say(`🗓 Выйдет: <b>${when(x.at)}</b>\nСтатус: ${state}\n\nОтветь на этот пост сообщением — это будут правки.`, this.postKb(x.name));
+    const ctl = await this.say(`🗓 Выйдет: <b>${when(x.at)}</b>\nСтатус: ${state}\n\n✏️ <b>Правки обычные</b> — пришли готовый текст, заменю один в один.\n🤖 <b>Правки Клоду</b> — опиши, что поменять, Claude переделает.`, this.postKb(x.name));
     for (const m of [...msgs, ctl].filter(Boolean)) this.s.msgmap[m.message_id] = x.name;
     x.st.shown_rev = x.rev; this.touch(x);
   }
@@ -213,7 +240,17 @@ class Bot {
   async addEdit(x, text, replyTo) {
     x.st.edits.push({ rev: x.rev, text, ts: iso(this.now) });
     x.st.approved_rev = 0; this.touch(x); this.s.await = null;
-    await this.say(`✅ <b>Учтено.</b> Правки к «${this.topic(x)}» переданы Claude.\nНовая версия придёт сюда в течение часа (10:00–22:00 Тбилиси). Срочно — напиши Claude в чат.`, null, replyTo);
+    await this.say(`✅ <b>Учтено.</b> Правки к «${this.topic(x)}» переданы Claude.\nНовая версия придёт сюда в течение часа. Срочно — напиши Claude в чат.`, null, replyTo);
+  }
+  async manualEdit(x, m) {
+    const html = entitiesToHtml(m.text, m.entities);
+    const n = visibleLen(html);
+    if (x.img && n > CAP)
+      return this.say(`⚠️ <b>Не влезает:</b> ${n} символов, а лимит подписи к картинке — ${CAP}. Сократи на ${n - CAP} и пришли ещё раз (жду текст для «${this.topic(x)}»).`, null, m.message_id);
+    x.st.manual = { text: html, base_rev: x.rev, ts: iso(this.now) };
+    x.st.approved_rev = 0; this.touch(x); this.s.await = null;
+    await this.say(`✅ Текст «${this.topic(x)}» заменён (${n} символов).`, null, m.message_id);
+    return this.show(x, "✏️ Новая версия (твой текст)");
   }
 
   async update(u) {
@@ -249,20 +286,26 @@ class Bot {
         if (val !== "now") { const b = tzp(x.at, 3); nw = mk(b.y, b.mo, b.d, +val.slice(0, 2), +val.slice(2), 3); }
         s.await = null; return this.setTime(x, nw);
       }
-      if (act === "edit") { s.await = { kind: "edit", name: x.name }; return this.say(`✏️ Напиши одним сообщением, что поменять в «${t}» (текст, заголовок, картинка, тон).`); }
+      if (act === "edit") { s.await = { kind: "edit", name: x.name }; return this.say(`🤖 Напиши одним сообщением, что поменять в «${t}» (текст, заголовок, картинка, тон) — Claude переделает в течение часа.`); }
+      if (act === "man") { s.await = { kind: "manual", name: x.name }; return this.say(`✏️ Пришли одним сообщением готовый текст для «${t}» — заменю им текущий один в один (жирный и курсив сохранятся). Лимит — ${CAP} символов.`); }
       return;
     }
     const m = u.message;
     if (!m || m.chat.id !== s.admin_chat || !m.text) return;
     const txt = m.text.trim();
     const rep = m.reply_to_message;
+    if (txt.startsWith("/")) s.await = null;          // команда отменяет ожидание правки/времени
+    if (s.await) {
+      const x = this.byName(s.await.name);
+      if (x && s.await.kind === "manual" && !this.done(x)) return this.manualEdit(x, m);
+      if (x && s.await.kind === "edit") return this.addEdit(x, txt, m.message_id);
+    }
     if (rep && s.msgmap[rep.message_id]) {
       const x = this.byName(s.msgmap[rep.message_id]);
       if (x && !this.done(x)) return this.addEdit(x, txt, m.message_id);
     }
     if (s.await) {
       const x = this.byName(s.await.name);
-      if (x && s.await.kind === "edit") return this.addEdit(x, txt, m.message_id);
       if (x && s.await.kind === "time") {
         const nw = parseTime(txt, x.at, this.now);
         if (!nw) return this.say("Не понял время 🤔 Примеры: <code>16:30</code>, <code>+2ч</code>, <code>завтра 12:00</code>");
@@ -272,25 +315,24 @@ class Bot {
     if (["/start", "/help", "/list"].includes(txt)) {
       const today = dayStr(this.now);
       const days = [...new Set(this.posts.map(x => x.day))].filter(d => d >= today).sort();
-      if (!days.length) return this.say("Сейчас в очереди пусто. Пачка постов приходит в 10:00 МСК.");
+      if (!days.length) return this.say("Сейчас в очереди пусто. Пачка постов на завтра приходит в 22:00 по Тбилиси.");
       for (const d of days) await this.say(`📋 Посты на ${dayTitle(d)}:\n${this.dayList(d)}`, this.dayKb(d));
       return;
     }
-    return this.say("Чтобы внести правки — ответь (reply) на нужный пост или нажми «✏️ Правки». Список постов: /list");
+    return this.say("Правки — кнопками под постом: «✏️ Правки обычные» (твой готовый текст) или «🤖 Правки Клоду» (описание, что поменять). Список постов: /list");
   }
 
   async tick() {
     const now = this.now, today = dayStr(now);
-    const [bh, bm] = BATCH_AT.split(":").map(Number);
-    // 1) утренняя пачка
+    const at = (day, dd, h) => { const [y, mo, d] = day.split("-").map(Number); return mk(y, mo, d + dd, h, 0, 4); };  // Тбилиси
+    // 1) пачка на день — накануне в 22:00 Тбилиси (если посты появились позже — сразу)
     for (const day of [...new Set(this.posts.map(x => x.day))].sort()) {
       const ds = this.s.days[day] || {};
       if (ds.batch_sent || day < today) continue;
-      const [y, mo, d] = day.split("-").map(Number);
-      if (now < mk(y, mo, d, bh, bm, 3)) continue;
+      if (now < at(day, -1, BATCH_TB[0])) continue;
       for (const x of this.dayRows(day)) if (!x.st.shown_rev) { x.st.shown_rev = -1; this.touch(x); }
-      await this.say(`☀️ <b>Посты на ${dayTitle(day)}</b>\n\n${this.dayList(day)}\n\nНажми на пост — пришлю его целиком с меню.`, this.dayKb(day));
-      Object.assign(this.day(day), { batch_sent: true, last_remind: iso(now) });
+      await this.say(`🌙 <b>Посты на ${dayTitle(day)}</b>\n\n${this.dayList(day)}\n\nНажми на пост — пришлю его целиком с меню.`, this.dayKb(day));
+      Object.assign(this.day(day), { batch_sent: true, reminded: [] });
     }
     // 2) новые версии, публикация, пропуски
     for (const x of this.posts) {
@@ -303,14 +345,20 @@ class Bot {
         await this.say(`⏭ «${this.topic(x)}» не утверждён до ${hm(dl)} МСК — считаю пропущенным.`);
       }
     }
-    // 3) напоминания раз в час
-    const ds = this.s.days[today];
-    if (ds?.batch_sent && now - new Date(ds.last_remind || now) >= 58 * MIN) {
-      const wait = this.dayRows(today).filter(x => !this.done(x) && !this.approved(x) && !this.editPending(x));
-      if (wait.length) {
-        this.day(today).last_remind = iso(now);
-        const lines = wait.map(x => `• <b>${hm(x.at)}</b> — «${this.topic(x)}» (жду до ${hm(new Date(x.at.getTime() + REMIND_HOURS * H))})`).join("\n");
-        await this.say(`⏰ <b>Нужно утвердить:</b>\n${lines}`, this.dayKb(today, wait));
+    // 3) напоминания: 23:00 и 00:00 Тбилиси, потом 11:00 Тбилиси в день постов
+    for (const day of [...new Set(this.posts.map(x => x.day))].sort()) {
+      const ds = this.s.days[day];
+      if (!ds?.batch_sent || day < today) continue;
+      ds.reminded ||= [];
+      for (const [dd, h] of REMIND_TB) {
+        const key = `${dd}:${h}`, t = at(day, dd, h);
+        if (ds.reminded.includes(key) || now < t) continue;
+        this.day(day).reminded.push(key);
+        if (now - t > 30 * MIN) continue;   // проспали (сбой) — не шлём устаревшее напоминание
+        const wait = this.dayRows(day).filter(x => !this.done(x) && !this.approved(x) && !this.editPending(x));
+        if (!wait.length) continue;
+        const lines = wait.map(x => `• <b>${hm(x.at)}</b> — «${this.topic(x)}»`).join("\n");
+        await this.say(`⏰ <b>Нужно утвердить посты на ${dayTitle(day)}:</b>\n${lines}`, this.dayKb(day, wait));
       }
     }
   }
@@ -377,4 +425,4 @@ export default {
   },
 };
 
-export { Bot, parseTime, tzp, mk, iso, hm, when, dayStr };
+export { Bot, parseTime, tzp, mk, iso, hm, when, dayStr, entitiesToHtml, visibleLen };
