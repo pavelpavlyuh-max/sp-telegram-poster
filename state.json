@@ -145,7 +145,7 @@
   },
   "2026-12-11/1": {
    "approved_rev": 0,
-   "shown_rev": 0,
+   "shown_rev": -1,
    "edits": []
   },
   "2026-12-10/4": {
@@ -158,12 +158,12 @@
   },
   "2026-12-11/2": {
    "approved_rev": 0,
-   "shown_rev": 0,
+   "shown_rev": -1,
    "edits": []
   },
   "2026-12-11/3": {
    "approved_rev": 0,
-   "shown_rev": 0,
+   "shown_rev": -1,
    "edits": []
   }
  },
@@ -196,6 +196,10 @@
     "0:0",
     "0:11"
    ]
+  },
+  "2026-12-11": {
+   "batch_sent": true,
+   "reminded": []
   }
  },
  "msgmap": {
