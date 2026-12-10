@@ -149,6 +149,11 @@
    "approved_rev": 0,
    "shown_rev": 0,
    "edits": []
+  },
+  "2026-12-11/2": {
+   "approved_rev": 0,
+   "shown_rev": 0,
+   "edits": []
   }
  },
  "days": {
@@ -174,7 +179,7 @@
   },
   "2026-12-10": {
    "batch_sent": true,
-   "last_remind": "2026-12-10T11:42:00+03:00"
+   "last_remind": "2026-12-10T12:40:00+03:00"
   }
  },
  "msgmap": {
