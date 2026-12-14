@@ -326,7 +326,9 @@
   },
   "2026-12-15": {
    "batch_sent": true,
-   "reminded": []
+   "reminded": [
+    "-1:23"
+   ]
   }
  },
  "msgmap": {
