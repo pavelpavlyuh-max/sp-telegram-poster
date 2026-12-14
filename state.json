@@ -1,6 +1,6 @@
 {
  "admin_chat": 627139206,
- "offset": 222204222,
+ "offset": 222204223,
  "posts": {
   "2026-12-05/3": {
    "approved_rev": 4,
@@ -259,7 +259,7 @@
    }
   },
   "2026-12-15/2": {
-   "approved_rev": 0,
+   "approved_rev": 1,
    "shown_rev": 1,
    "edits": [],
    "manual": {
